@@ -3,6 +3,21 @@
 
 import type { EffortLevel, SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import { createRequire } from "node:module";
+import { existsSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+// Archon's compiled program cannot resolve the SDK by its bare name, so find its package.json by walking up from this file.
+function findSdkPackageJson(): string {
+	let dir = dirname(fileURLToPath(import.meta.url));
+	for (;;) {
+		const candidate = join(dir, "node_modules", "@anthropic-ai/claude-agent-sdk", "package.json");
+		if (existsSync(candidate)) return candidate;
+		const parent = dirname(dir);
+		if (parent === dir) throw new Error("Cannot find @anthropic-ai/claude-agent-sdk on disk");
+		dir = parent;
+	}
+}
 
 // Applied to every Claude Code subprocess the bridge spawns — provider and compact
 // summary. One place, so a guard is added once rather than twice, and so a missing
@@ -102,7 +117,7 @@ let bundledExecutable: string | null | undefined;
 // when none is found: the SDK then reports its own error.
 export function bundledClaudeExecutable(): string | undefined {
 	if (bundledExecutable === undefined) {
-		const sdkRequire = createRequire(createRequire(import.meta.url).resolve(SDK_PACKAGE));
+		const sdkRequire = createRequire(findSdkPackageJson());
 		const { platform, arch } = process;
 		const packages = platform === "android" ? [`${SDK_PACKAGE}-linux-${arch}-android`]
 			: platform === "linux" ? [`${SDK_PACKAGE}-linux-${arch}`, `${SDK_PACKAGE}-linux-${arch}-musl`]
