@@ -1,3 +1,5 @@
+> Fork of [elidickinson/pi-claude-bridge](https://github.com/elidickinson/pi-claude-bridge), made by Eli Dickinson ([elidickinson](https://github.com/elidickinson)). This copy is maintained by Bradley Mankoff.
+
 # pi-claude-bridge
 
 [![npm version](https://img.shields.io/npm/v/pi-claude-bridge)](https://www.npmjs.com/package/pi-claude-bridge) [![npm downloads](https://img.shields.io/npm/dm/pi-claude-bridge)](https://www.npmjs.com/package/pi-claude-bridge)
