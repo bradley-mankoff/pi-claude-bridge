@@ -47,7 +47,7 @@ All current models run with 1M context. Opus 4.6 and Sonnet 4.6 need extra setti
 
 pi's tools are bridged to Claude Code, but you continue to use pi as usual:
 
-- Bash commands get Claude Code's 120-second default timeout since Claude expects it but pi's bash has no default limit.
+- Bash commands get a 1800-second (30-minute) default timeout under a Claude model when the call names none, the same default pi-bash-timeout gives every other model, instead of Claude Code's 120 seconds; a call naming its own timeout keeps it. This copy is the Factory's fork (fac-as77.100.2).
 - Skills are forwarded to Claude Code's system prompt.
 - Steering mid-turn works and reaches Claude at the next tool boundary.
 
