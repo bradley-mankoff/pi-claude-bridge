@@ -26,6 +26,10 @@ const FAMILY_ORDER = ["fable", "opus", "sonnet", "haiku", "mythos"];
 const GATED_MODELS: Record<string, { from: string; name: string }> = {
 	"claude-mythos-5-2": { from: "claude-fable-5-2", name: "Claude Mythos 5.2" },
 	"claude-mythos-5-1": { from: "claude-fable-5-1", name: "Claude Mythos 5.1" },
+	// 5.6 ids for catalogs that predate them (Archon's bundled pi-ai): cloned from
+	// the 5.5 siblings, which carry the same 1M window, output and thinking levels.
+	"claude-opus-5-6": { from: "claude-opus-5-5", name: "Claude Opus 5.6" },
+	"claude-sonnet-5-6": { from: "claude-sonnet-5-5", name: "Claude Sonnet 5.6" },
 };
 
 function withGatedModels<T extends { id: string; [key: string]: any }>(piAiModels: T[]): T[] {

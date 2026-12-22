@@ -68,7 +68,7 @@ describe("MODELS projection", () => {
 	it("adds access-gated Mythos models cloned from their Fable siblings", () => {
 		const fable = (id) => mockPiAiModel(id, { contextWindow: 1000000, maxTokens: 128000, thinkingLevelMap: { xhigh: "xhigh", max: "max" } });
 		const models = buildModels([fable("claude-fable-5-1"), fable("claude-fable-5-2"), oneM("claude-opus-5-5")]);
-		assert.deepEqual(models.map((m) => m.id), ["claude-fable-5-2", "claude-fable-5-1", "claude-opus-5-5", "claude-mythos-5-2", "claude-mythos-5-1"]);
+		assert.deepEqual(models.map((m) => m.id), ["claude-fable-5-2", "claude-fable-5-1", "claude-opus-5-6", "claude-opus-5-5", "claude-mythos-5-2", "claude-mythos-5-1"]);
 		const m52 = find(models, "claude-mythos-5-2");
 		assert.equal(m52.name, "Claude Mythos 5.2");
 		assert.equal(m52.contextWindow, 1000000);
@@ -85,6 +85,24 @@ describe("MODELS projection", () => {
 		const models = buildModels([oneM("claude-fable-5-2"), own]);
 		assert.equal(models.filter((m) => m.id === "claude-mythos-5-2").length, 1);
 		assert.equal(find(models, "claude-mythos-5-2").name, "pi-ai Mythos");
+	});
+
+	it("adds 5.6 clones from the 5.5 siblings for catalogs without 5.6 ids", () => {
+		const catalog = (id) => mockPiAiModel(id, { contextWindow: 1000000, maxTokens: 128000, thinkingLevelMap: { low: "low", high: "high" } });
+		const models = buildModels([catalog("claude-opus-5-5"), catalog("claude-sonnet-5-5")]);
+		for (const [id, name] of [["claude-opus-5-6", "Claude Opus 5.6"], ["claude-sonnet-5-6", "Claude Sonnet 5.6"]]) {
+			const m = find(models, id);
+			assert.ok(m, `${id} present`);
+			assert.equal(m.name, name);
+			assert.equal(m.contextWindow, 1000000);
+			assert.equal(m.maxTokens, 128000);
+			assert.deepEqual(m.thinkingLevelMap, { low: "low", high: "high" });
+			assert.deepEqual(resolveClaudeCodeRuntimeModel(m, PRO), { cliModelId: `${id}[1m]`, contextWindow: 1000000 });
+		}
+		const own = buildModels([catalog("claude-opus-5-5"), mockPiAiModel("claude-opus-5-6", { name: "pi-ai Opus 5.6", contextWindow: 1000000 })]);
+		assert.equal(own.filter((m) => m.id === "claude-opus-5-6").length, 1);
+		assert.equal(find(own, "claude-opus-5-6").name, "pi-ai Opus 5.6");
+		assert.equal(find(buildModels([catalog("claude-opus-5-5")]), "claude-sonnet-5-6"), undefined);
 	});
 
 	it("real pi-ai catalog gains Mythos at 1M", () => {
