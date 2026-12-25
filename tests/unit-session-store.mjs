@@ -53,6 +53,27 @@ describe("session state persistence", () => {
 		assert.equal(statSync(file).mode & 0o777, 0o600);
 	});
 
+	it("round-trips the recorded tool digests", () => {
+		const toolDigests = { alpha_tool: "f-print-1", beta_tool: "f-print-2" };
+		saveSessionState("with-tools", { ...state, toolDigests });
+		assert.deepEqual(loadSessionState("with-tools", assert.fail), { ...state, toolDigests, dirtyTail: true });
+	});
+
+	it("loads a pointer saved before tool digests existed, with no record", () => {
+		saveSessionState("legacy-tools", state);
+		const loaded = loadSessionState("legacy-tools", assert.fail);
+		assert.equal(loaded.toolDigests, undefined);
+		assert.equal(loaded.ccSessionId, state.ccSessionId);
+	});
+
+	it("rejects a malformed tool record", () => {
+		const file = sessionFile("bad-tools");
+		writeFileSync(file, JSON.stringify({ ...validFile(), toolDigests: ["alpha"] }));
+		const rejected = [];
+		assert.equal(loadSessionState("bad-tools", (message) => rejected.push(message)), null);
+		assert.match(rejected[0], /toolDigests/);
+	});
+
 	it("accepts intentional null-uuid omissions and returns null for a missing file", () => {
 		assert.equal(loadSessionState("missing", assert.fail), null);
 		saveSessionState("omission", { ...state, uuids: [null, "u2"], cuttable: [false, true] });
