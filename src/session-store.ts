@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { chmodSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
-import { InvalidRecordingError, validateRecording, type SessionState } from "./session-sync.js";
+import { InvalidRecordingError, validateRecording, type SessionState, type ToolDigests } from "./session-sync.js";
 
 const FORMAT_VERSION = 1;
 
@@ -22,6 +22,11 @@ function statePath(piSessionId: string): string {
 function reject(onReject: (message: string) => void, reason: string): null {
 	onReject(`Rejected persisted Claude session state: ${reason}`);
 	return null;
+}
+
+function isToolDigests(value: unknown): value is ToolDigests {
+	return value !== null && typeof value === "object" && !Array.isArray(value)
+		&& Object.values(value).every((digest) => typeof digest === "string");
 }
 
 export function loadSessionState(piSessionId: string, onReject: (message: string) => void): SessionState | null {
@@ -60,11 +65,19 @@ export function loadSessionState(piSessionId: string, onReject: (message: string
 		if (error instanceof InvalidRecordingError) return reject(onReject, error.message);
 		throw error;
 	}
+	// Tool digests are optional: a pointer saved before they existed has no
+	// record and still loads (its next fresh turn imports once to make one).
+	let toolDigests: ToolDigests | undefined;
+	if ("toolDigests" in stored) {
+		if (!isToolDigests(stored.toolDigests)) return reject(onReject, "toolDigests must be a record of strings");
+		toolDigests = stored.toolDigests;
+	}
 	return {
 		ccSessionId: stored.ccSessionId as string,
 		cwd: stored.cwd as string,
 		model: stored.model as string,
 		promptDigest: stored.promptDigest as string,
+		...(toolDigests ? { toolDigests } : {}),
 		digests: stored.digests as string[],
 		uuids: stored.uuids as (string | null)[],
 		cuttable: stored.cuttable as boolean[],
@@ -77,6 +90,7 @@ export function saveSessionState(piSessionId: string, state: SessionState): void
 		if (typeof state[key] !== "string" || state[key] === "") throw new Error(`${key} must be a non-empty string`);
 	}
 	validateRecording(state);
+	if (state.toolDigests !== undefined && !isToolDigests(state.toolDigests)) throw new Error("toolDigests must be a record of strings");
 	const dir = sessionsDir();
 	mkdirSync(dir, { recursive: true, mode: 0o700 });
 	chmodSync(dir, 0o700);
@@ -88,6 +102,7 @@ export function saveSessionState(piSessionId: string, state: SessionState): void
 		cwd: state.cwd,
 		model: state.model,
 		promptDigest: state.promptDigest,
+		...(state.toolDigests ? { toolDigests: state.toolDigests } : {}),
 		digests: state.digests,
 		uuids: state.uuids,
 		cuttable: state.cuttable,

@@ -1,6 +1,7 @@
 // Content coverage shared by imports and live queries. A null boundary is only
 // an intentional import omission, never an unacknowledged live message.
-import type { Message as PiMessage } from "@earendil-works/pi-ai";
+import { createHash } from "node:crypto";
+import type { Message as PiMessage, Tool } from "@earendil-works/pi-ai";
 import { repairWithOrigin, type Session, type ContentBlock, type ToolResultBlock, type UserContentBlock } from "cc-session-io";
 import { convertPiMessages, visibleReply } from "./convert.js";
 import { digestMessage, digestMessages } from "./message-digests.js";
@@ -12,6 +13,9 @@ export interface Recording {
 	cuttable: boolean[];
 }
 
+/** Tool name -> fingerprint of its description and parameters (toolDigestsFor). */
+export type ToolDigests = Record<string, string>;
+
 export interface SessionState extends Recording {
 	ccSessionId: string;
 	cwd: string;
@@ -19,7 +23,44 @@ export interface SessionState extends Recording {
 	/** Digest of the system prompt append CC recorded for this session, which it
 	 *  replays on every resume until a full import. */
 	promptDigest: string;
+	/** Fingerprints of the tools this session was given, which CC likewise
+	 *  replays on resume. Absent only on a pointer saved before tool records
+	 *  existed: its tools are unknown, so its next fresh turn imports once to
+	 *  establish a record. */
+	toolDigests?: ToolDigests;
 	dirtyTail: boolean;
+}
+
+/** JSON with object keys sorted, so a tool's fingerprint does not depend on
+ *  the order its schema was written in. */
+function canonicalJson(value: unknown): string {
+	if (value === null || typeof value !== "object") return JSON.stringify(value) ?? "null";
+	if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
+	const entries = Object.entries(value as Record<string, unknown>)
+		.filter(([, v]) => v !== undefined)
+		.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+	return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${canonicalJson(v)}`).join(",")}}`;
+}
+
+/** Fingerprint of each tool offered, by name: a digest of its description and
+ *  parameters, the two things a redefinition can change. */
+export function toolDigestsFor(tools: readonly Tool[]): ToolDigests {
+	const digests: ToolDigests = {};
+	for (const tool of tools) {
+		digests[tool.name] = createHash("sha256")
+			.update(canonicalJson([tool.description ?? "", tool.parameters ?? null]))
+			.digest("hex");
+	}
+	return digests;
+}
+
+/** Whether a recorded tool is now missing or redefined, so CC's replayed
+ *  snapshot would offer its old form. An added tool is not a change: CC merges
+ *  the tools it is given now on top of the snapshot. No record (a legacy
+ *  pointer) counts as a change, unknown until one import establishes it. */
+export function recordedToolsChanged(recorded: ToolDigests | undefined, current: ToolDigests): boolean {
+	if (recorded === undefined) return true;
+	return Object.entries(recorded).some(([name, digest]) => current[name] !== digest);
 }
 
 /** A recording that breaks the slot invariants; persisted state rejects only this. */
