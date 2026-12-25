@@ -13,7 +13,7 @@
 > **There's another good option:** the pi maintainers have another Claude Code provider:[pi-claude-code](https://github.com/earendil-works/pi-claude-code).
 >
 > - **pi-claude-bridge (this extension)** runs Claude Code through the official [Agent SDK](https://github.com/anthropics/claude-agent-sdk-typescript) and spends a lot of effort keeping pi's message history in sync with CC's session on disk. 
->   - **Tradeoff:** More complex and doesn't always play nicely with extensions that change pi's system prompt mid-session or alter message history.
+>   - **Tradeoff:** More complex, and extensions that alter pi's message history can still disturb its session sync. Extensions that change pi's system prompt mid-session are handled: the change reaches Claude as a note in place, so the cached prefix survives (see "Changed instructions arrive as notes and keep the cache" below).
 > - **pi-claude-code** runs `claude -p` for each turn and puts a local proxy in front of CC to rewrite requests before they get to Anthropic. Simpler and more compatible design.
 >   - **Tradeoff:** manipulating API requests on the wire is less clearly within Anthropic's TOS. CC updates may also introduce breaking changes without warning.
 
@@ -181,9 +181,11 @@ Risk: Anthropic hasn't said whether this weighting is intentional or whether ove
 
 Native records before the matching point keep their attachments. A rewritten suffix carries `@file` expansions, but not snapshots Claude Code recorded after editing files; the tool calls and results remain in pi's history.
 
-### Changed instructions cost a cache miss (#310)
+### Changed instructions arrive as notes and keep the cache (#310)
 
-When project context (AGENTS.md/CLAUDE.md), skills, or extension-written instructions change (for example, after an edit and `/reload`), the next turn imports the conversation into a new Claude Code session so the model sees them. That turn re-sends the conversation uncached and drops earlier thinking. An extension that rewrites its system prompt section every turn pays this on every turn. Because the bridge digests pi's whole prompt, a tool-set or rules change that pi renders into it (such as toggling plan mode) triggers the same full import.
+The system prompt Claude Code receives is the one from the start of the conversation: the join of pi's system messages before the first conversation message. When project context (AGENTS.md/CLAUDE.md), skills, or an extension's instructions change after that — an edit and `/reload`, or an extension that rewrites its own prompt section on nearly every turn — the change is not folded into the system prompt. It reaches Claude as a short `<system-reminder>` note at the place in the conversation where it changed, in pi's own wording for a prompt update (`Updated system prompt section "…"`, or `Removed system prompt section "…"` when a section goes away, which is how Claude knows to stop following it). Everything before the note is unchanged, so it is read from the prompt cache instead of being sent again, and the session is reused rather than imported again. Tool additions and removals are not notes. The tools offered still resolve from every system message, early or late, exactly as pi replays them, and an added tool is offered from the next fresh query while the session is reused. A tool that is removed or redefined (a different description or parameters) is the exception: Claude Code replays the tools it recorded for the session when it is resumed, so the bridge takes a full import instead, and the old form is no longer offered.
+
+Two cases still change the prompt at the front. A change made before a conversation starts — a new session, or a compaction, after which pi writes the current prompt whole as the new conversation's front — is part of that system prompt as usual. And an extension that replaces the whole prompt (a `context_with_system` handler or forced prompt) still replaces it, taking the usual full import into a new session.
 
 ### Extensions that add a message to every request
 

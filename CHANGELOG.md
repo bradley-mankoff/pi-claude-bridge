@@ -1,5 +1,9 @@
 # Changelog
 
+## UNRELEASED
+
+- **Fix: a prompt section changed mid-conversation no longer costs the cache** — The system prompt stays as it was when the conversation started, and a later section change arrives as a short `<system-reminder>` note at its place in the conversation, so an extension that rewrites its section on nearly every turn no longer makes Claude re-read the whole conversation at full price. A tool removed or redefined mid-conversation takes a one-off full import instead, so Claude is not offered its old form; an added tool reuses the session.
+
 ## 0.13.4 — 2026-12-22
 
 - **Add: 1M context for Opus 5.6 and Sonnet 5.6 (#334)** — Request `[1m]` explicitly so Claude Code no longer limits these models to 200K in the bridge. Thanks @jacargentina and @williamleong.
