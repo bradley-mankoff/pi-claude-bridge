@@ -24,10 +24,10 @@ export interface SessionState extends Recording {
 	 *  replays on every resume until a full import. */
 	promptDigest: string;
 	/** Fingerprints of the tools this session was given, which CC likewise
-	 *  replays on resume.
-	 *  Absent only on a pointer saved before tool records existed: its tools
-	 *  are unknown, so its next fresh turn imports once to establish a record. */
-	toolDigests?: Record<string, string>;
+	 *  replays on resume. Absent only on a pointer saved before tool records
+	 *  existed: its tools are unknown, so its next fresh turn imports once to
+	 *  establish a record. */
+	toolDigests?: ToolDigests;
 	dirtyTail: boolean;
 }
 

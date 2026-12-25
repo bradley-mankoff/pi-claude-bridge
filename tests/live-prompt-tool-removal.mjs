@@ -33,18 +33,16 @@ const fixture = fileURLToPath(new URL("./fixtures/section-tool-extension.ts", im
 const MODEL = process.env.CLAUDE_BRIDGE_TEST_MODEL ?? "claude-bridge/claude-haiku-5-5";
 const TIMEOUT = 240_000;
 const cwd = mkdtempSync(join(tmpdir(), "tool-removal-cwd-"));
-const debugLog = join(tmpdir(), `prompt-tool-removal-debug-${process.pid}.log`);
 
 const harness = createRpcHarness({
 	name: "prompt-tool-removal",
 	args: ["-e", fixture, "--model", MODEL],
 	cwd,
 	defaultTimeout: TIMEOUT,
-	env: { CLAUDE_BRIDGE_DEBUG_PATH: debugLog },
 });
-const { startAndWait, stop, addListener, promptAndWait } = harness;
+const { startAndWait, stop, addListener, promptAndWait, DEBUG_LOG } = harness;
 
-let toolExecutions = [];
+const toolExecutions = [];
 const endsWithWord = (text, word) => new RegExp(`${word}\\.?$`, "i").test(text.trim());
 
 /**
@@ -52,7 +50,7 @@ const endsWithWord = (text, word) => new RegExp(`${word}\\.?$`, "i").test(text.t
  * The bridge logs each request twice with the same input/cacheRead/cacheWrite
  * counters (once at stream start, once at completion, where only the output
  * count has moved), so consecutive lines with identical counters are one
- * request; the last of them stands.
+ * request.
  */
 function requestsIn(text) {
 	const requests = [];
@@ -61,16 +59,11 @@ function requestsIn(text) {
 		if (!m) continue;
 		const request = { input: +m[1], cacheRead: +m[3], cacheWrite: +m[4] };
 		const prev = requests.at(-1);
-		if (prev && prev.input === request.input && prev.cacheRead === request.cacheRead && prev.cacheWrite === request.cacheWrite) {
-			requests[requests.length - 1] = request;
-		} else requests.push(request);
+		const repeated = prev && prev.input === request.input && prev.cacheRead === request.cacheRead && prev.cacheWrite === request.cacheWrite;
+		if (!repeated) requests.push(request);
 	}
 	return requests;
 }
-
-const debugLogBytes = () => {
-	try { return statSync(debugLog).size; } catch { return 0; }
-};
 
 describe("tool removed beside a section change (live)", () => {
 	before(async () => {
@@ -82,16 +75,15 @@ describe("tool removed beside a section change (live)", () => {
 	after(async () => {
 		stop();
 		rmSync(cwd, { recursive: true, force: true });
-		rmSync(debugLog, { force: true });
 	});
 
-	it("removed tool is gone, every request's cost is printed, and the next turn reads from cache", { timeout: 900_000 }, async () => {
+	it("a removed tool is gone, and the turn after the import reads from cache", { timeout: 900_000 }, async () => {
 		const filler = ("The harbour ledger records tides, cargoes and ferry times for a small coastal town. ").repeat(800);
 		const turn = async (prompt) => {
-			const beforeBytes = debugLogBytes();
+			const beforeBytes = statSync(DEBUG_LOG).size;
 			const beforeTools = toolExecutions.length;
 			const text = await promptAndWait(prompt, TIMEOUT);
-			const requests = requestsIn(readFileSync(debugLog).subarray(beforeBytes).toString("utf8"));
+			const requests = requestsIn(readFileSync(DEBUG_LOG).subarray(beforeBytes).toString("utf8"));
 			assert.ok(requests.length >= 1, "the bridge debug log recorded at least one request for the turn");
 			const executed = toolExecutions.slice(beforeTools);
 			const totalNew = requests.reduce((sum, r) => sum + r.input + r.cacheWrite, 0);
@@ -111,6 +103,6 @@ describe("tool removed beside a section change (live)", () => {
 		const third = await turn("Write two sentences about rivers. Do not add any ending word.");
 		assert.ok(!third.executed.includes("MarkerTool"), "MarkerTool stays gone on the next turn");
 		assert.ok(!endsWithWord(third.text, "ALPHA") && !endsWithWord(third.text, "BETA"), "later turns do not follow the removed section");
-		assert.ok((third.requests.at(-1).cacheRead ?? 0) >= 8_000, `the turn after the import reads the earlier conversation from cache (cacheRead=${third.requests.at(-1).cacheRead})`);
+		assert.ok(third.requests.at(-1).cacheRead >= 8_000, `the turn after the import reads the earlier conversation from cache (cacheRead=${third.requests.at(-1).cacheRead})`);
 	});
 });

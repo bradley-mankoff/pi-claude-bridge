@@ -29,7 +29,7 @@ const NOTE_CLOSE = "\n</system-reminder>";
  * came from, never by its text: add-ons send real user messages in the same
  * <system-reminder> form, and those are the person (an add-on) speaking, so
  * they must start a turn like any other message. The objects live within one
- * provider call (toBridgeContext makes them; the routing below reads them), so
+ * provider call (toBridgeContext makes them; the routing in index.ts reads them), so
  * a WeakSet keyed on the object itself is enough and holds nothing alive.
  */
 const notes = new WeakSet<object>();
