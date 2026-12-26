@@ -108,7 +108,6 @@ describe("updateUsage", () => {
 	it("leaves cacheWrite1h absent when no frame carries the split", () => {
 		const output = emptyOutput();
 		updateUsage(output, { input_tokens: 10, cache_creation_input_tokens: 40 }, model);
-		assert.equal(output.usage.cacheWrite1h, undefined);
 		assert.ok(!("cacheWrite1h" in output.usage));
 	});
 

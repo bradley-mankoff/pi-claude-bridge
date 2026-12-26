@@ -45,8 +45,8 @@ export function updateUsage(output: AssistantMessage, usage: SdkUsage, model: Mo
 	if (usage.output_tokens != null) output.usage.output = usage.output_tokens;
 	if (usage.cache_read_input_tokens != null) output.usage.cacheRead = usage.cache_read_input_tokens;
 	if (usage.cache_creation_input_tokens != null) output.usage.cacheWrite = usage.cache_creation_input_tokens;
-	// A subset of cacheWrite, like reasoning below: recorded beside it and priced by
-	// calculateCost, but never an extra addend in the total.
+	// A subset of cacheWrite, so never an extra addend in the total. Set before
+	// calculateCost, which prices this part at the 1-hour rate.
 	const cacheWrite1h = usage.cache_creation?.ephemeral_1h_input_tokens;
 	if (cacheWrite1h != null) output.usage.cacheWrite1h = cacheWrite1h;
 	// A subset of output_tokens, never a separate addend in the total or in cost.
