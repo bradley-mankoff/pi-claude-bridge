@@ -1,5 +1,9 @@
 # Changelog
 
+## UNRELEASED
+
+- **Add: record 1-hour cache writes separately** — Each Claude reply now records how many of its cache-write tokens were stored for 1 hour in pi's `cacheWrite1h` field, beside the combined count, so the 5-minute and 1-hour parts can be priced separately later.
+
 ## 0.13.4 — 2026-12-22
 
 - **Add: 1M context for Opus 5.6 and Sonnet 5.6 (#334)** — Request `[1m]` explicitly so Claude Code no longer limits these models to 200K in the bridge. Thanks @jacargentina and @williamleong.
