@@ -8,7 +8,9 @@
 // a deadlock, a lost tool result, or an empty error message.
 //
 // Each test is independent and cheap: haiku, short prompts, most close the query
-// as soon as the message they care about arrives. Run the whole file on every
+// as soon as the message they care about arrives. The exception is the
+// cache_creation split test, whose prompt of about 28,000 tokens is long enough
+// to force a cache write. Run the whole file on every
 // @anthropic-ai/claude-agent-sdk or Claude Code bump.
 //
 // Verified against: SDK 0.3.321 / Claude Code 2.1.321. package.json pins 0.3.321.
@@ -301,6 +303,37 @@ test("message_delta usage carries thinking tokens nested under output_tokens_det
 		assert.equal(usage.thinking_tokens, undefined, "a flat thinking_tokens would mean the shape changed");
 		assert.equal(usage.reasoning_tokens, undefined, "reasoning_tokens has never existed; a value means the shape changed");
 	}
+});
+
+test("message_start usage carries the cache_creation split summing to the combined count", { timeout: 120_000 }, async () => {
+	// The bridge maps ephemeral_1h_input_tokens onto pi's `usage.cacheWrite1h`; the
+	// 5-minute count is cacheWrite minus that. The split arrives on message_start
+	// (and the complete assistant message), not on the final message_delta, so
+	// updateUsage keeps the earlier value when a later frame omits it. A long unique
+	// prompt forces cache writes — a cached prompt would report a combined count of
+	// 0 and the sum check below would prove nothing.
+	const unique = randomUUID();
+	const filler = Array.from({ length: 350 }, (_, i) =>
+		`Cache probe ${unique} entry ${i}: the quick brown fox ${i} jumps over the lazy dog ${i}.`).join("\n");
+	let usage = null;
+	for await (const message of query({
+		prompt: `${filler}\nReply with just: OK`,
+		options: providerOptions({ includePartialMessages: true, maxTurns: 1, persistSession: false }),
+	})) {
+		if (message.type === "stream_event" && message.event?.type === "message_start" && !usage) {
+			usage = message.event.message?.usage;
+		}
+	}
+
+	assert.ok(usage, "no message_start carried usage");
+	assert.ok(typeof usage.cache_creation_input_tokens === "number" && usage.cache_creation_input_tokens > 0,
+		`message_start reported no cache writes to split: ${JSON.stringify(usage)}`);
+	const split = usage.cache_creation;
+	assert.ok(split && typeof split.ephemeral_5m_input_tokens === "number" && typeof split.ephemeral_1h_input_tokens === "number",
+		`message_start usage carries no cache_creation split: ${JSON.stringify(usage)}`);
+	assert.equal(split.ephemeral_5m_input_tokens + split.ephemeral_1h_input_tokens,
+		usage.cache_creation_input_tokens,
+		`the split does not add up to the combined count: ${JSON.stringify(usage)}`);
 });
 
 test("a streamed prompt keeps the query open past result until the input generator ends", { timeout: 120_000 }, async () => {
