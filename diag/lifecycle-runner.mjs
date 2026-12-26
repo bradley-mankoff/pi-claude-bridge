@@ -34,6 +34,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { getProjectDir, openSession } from "cc-session-io";
 import { FIRST_PARTY_ENV } from "./lib/first-party.mjs";
+import { requestElements } from "./lib/request-diff.mjs";
 import { checkPreservation, loadTrace, traceRuns } from "./lib/trace-analysis.mjs";
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -622,7 +623,7 @@ const SCENARIOS = {
 	},
 
 	"reload-instructions": {
-		contract: "A plain /reload resumes the session; a /reload after editing AGENTS.md imports pi's history so the new instructions reach the model",
+		contract: "A plain /reload resumes the session, and a /reload after editing AGENTS.md reuses it too: the system prompt keeps the old marker and the new marker arrives as a <system-reminder> note",
 		async steps(ctx) {
 			const agentsMd = join(ctx.dir, "cwd", "AGENTS.md");
 			writeFileSync(agentsMd, "Project marker: LC-OLD-MARKER\n");
@@ -637,13 +638,31 @@ const SCENARIOS = {
 		},
 		check({ decisions, analysis, capture, captureBodies }) {
 			const plain = decisionTransition(analysis, decisions[1]);
+			const edited = decisionTransition(analysis, decisions[2]);
 			const messages = capture.filter((r) => r.path?.startsWith("/v1/messages") && !r.path.includes("count_tokens"));
-			const system = JSON.stringify(captureBodies[messages.at(-1)?.n]?.system ?? "");
+			const lastBody = captureBodies[messages.at(-1)?.n];
+			// The system prompt CC replays on resume, on the analyzer's normalised
+			// view, which leaves out the billing header block and the moving
+			// cache_control markers.
+			const systemPromptOf = (body) => JSON.stringify(requestElements(body ?? { messages: [] }, true)
+				.filter((element) => element.label.startsWith("system["))
+				.map((element) => element.value));
+			const systemPrompt = systemPromptOf(lastBody);
+			// Each user text block on its own, and each reminder ends at its first
+			// closing tag: a match across messages or reminders also passes on a
+			// marker sent untagged between two of them.
+			const userTexts = (lastBody?.messages ?? [])
+				.filter((m) => m.role === "user")
+				.flatMap((m) => typeof m.content === "string" ? [m.content] : (m.content ?? []).filter((b) => b?.type === "text").map((b) => b.text ?? ""));
+			const markerInReminder = userTexts.some((text) => [...text.matchAll(/<system-reminder>([\s\S]*?)<\/system-reminder>/g)]
+				.some(([, inside]) => inside.includes("LC-NEW-MARKER")));
 			return [
 				["plain reload resumes the session", decisions[1]?.row === 4, decisions[1]],
 				["and reads its cached prefix", plain?.cache.status === "covered", plain?.cache],
-				["reload after the edit imports pi's history", decisions[2]?.row === 3 && decisions[2]?.reason === "prompt-changed", decisions[2]],
-				["the new instructions reach the request, the old ones do not", system.includes("LC-NEW-MARKER") && !system.includes("LC-OLD-MARKER"), messages.at(-1)?.n],
+				["reload after the edit reuses the session", decisions[2]?.row === 4, decisions[2]],
+				["and reads its cached prefix after the edit too", edited?.cache.status === "covered", edited?.cache],
+				["the system prompt is unchanged and still holds the old marker, not the new one", systemPromptOf(captureBodies[plain?.to.request]) === systemPrompt && systemPrompt.includes("LC-OLD-MARKER") && !systemPrompt.includes("LC-NEW-MARKER"), { plain: plain?.to.request, last: messages.at(-1)?.n }],
+				["the new marker arrives in a <system-reminder> message", markerInReminder, messages.at(-1)?.n],
 			];
 		},
 	},

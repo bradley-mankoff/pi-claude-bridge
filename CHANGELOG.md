@@ -3,6 +3,7 @@
 ## UNRELEASED
 
 - **Add: record 1-hour cache writes separately** — Each Claude reply now records how many of its cache-write tokens were stored for 1 hour in pi's `cacheWrite1h` field, beside the combined count, so the 5-minute and 1-hour parts can be priced separately later.
+- **Fix: a prompt section changed mid-conversation no longer costs the cache** — The system prompt stays as it was when the conversation started, and a later section change arrives as a short `<system-reminder>` note at its place in the conversation, so an extension that rewrites its section on nearly every turn no longer makes Claude re-read the whole conversation at full price. A tool removed or redefined mid-conversation takes a one-off full import instead, so Claude is not offered its old form; an added tool reuses the session.
 
 ## 0.13.4 — 2026-12-22
 

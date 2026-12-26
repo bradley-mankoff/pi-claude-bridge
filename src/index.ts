@@ -16,14 +16,14 @@ import { MCP_SERVER_NAME, MCP_TOOL_PREFIX } from "./skills.js";
 import { verifyWrittenSession as _verifyWrittenSession } from "./session-verify.js";
 import { extractAllToolResults as _extractAllToolResults, type McpResult } from "./extract-tool-results.js";
 import { digestMessage } from "./message-digests.js";
-import { compareHistory, copyRecording, importHistory, LiveRecording, type Recording, type SessionState } from "./session-sync.js";
+import { compareHistory, copyRecording, importHistory, LiveRecording, recordedToolsChanged, toolDigestsFor, type Recording, type SessionState, type ToolDigests } from "./session-sync.js";
 import { deleteSessionState, loadSessionState, saveSessionState } from "./session-store.js";
 import { newAssistantOutput, QueryContext, type AssistantStep } from "./query-state.js";
 import { makePromptStream, userMessage, type PromptStream } from "./prompt-stream.js";
 import { claudeCodeSettings, globalConfigPath, loadConfig, settingSources, type Config } from "./config.js";
 import { collectCarriedAttachments, normalizeAnchors } from "./attachments.js";
 import { createToolServer } from "./mcp-server.js";
-import { nonSystemMessages, toBridgeContext } from "./transcript.js";
+import { isSystemReminderNote, nonSystemMessages, toBridgeContext } from "./transcript.js";
 import { forgetSessionCwd, rememberSessionCwd, rememberSummarySession, sessionCwdFor, summarySessionFor } from "./session-cwd.js";
 import { updateUsage, type SdkUsage } from "./usage.js";
 import { rateLimitResponse } from "./rate-limit.js";
@@ -207,6 +207,13 @@ function extractAllToolResults(context: Context): McpResult[] {
 	return results;
 }
 
+/** Index of the trailing run of user messages, notes included. */
+function trailingUserRunStart(messages: Context["messages"]): number {
+	let i = messages.length;
+	while (i > 0 && messages[i - 1].role === "user") i--;
+	return i;
+}
+
 /** Index of the first message of the current user turn — the trailing run of
  *  user messages that has not been written into the Claude Code session yet.
  *  Equals messages.length when the last message is not a user message.
@@ -215,11 +222,16 @@ function extractAllToolResults(context: Context): McpResult[] {
  *  index is replayed as session history, everything from it onward becomes the
  *  prompt. Deriving both halves from one index is what keeps a message from
  *  landing in both — an extension appending a display-only user message after
- *  the real one (see issue #34) makes the turn longer than one message. */
+ *  the real one (see issue #34) makes the turn longer than one message.
+ *
+ *  A trailing run of only system-reminder notes (a prompt section change with no
+ *  person speaking after it) is history, not a turn: a note is not the person, so
+ *  it neither starts a prompt nor hides the real message before it. Notes inside
+ *  a run that does contain a real user message stay part of that turn. */
 function turnStart(messages: Context["messages"]): number {
-	let i = messages.length;
-	while (i > 0 && messages[i - 1].role === "user") i--;
-	return i;
+	const start = trailingUserRunStart(messages);
+	const turn = messages.slice(start);
+	return turn.length > 0 && turn.every((message) => isSystemReminderNote(message)) ? messages.length : start;
 }
 
 /** The user messages each pi session's last request ended with, to notice when pi
@@ -263,9 +275,12 @@ function noticeDroppedTurn(piSessionId: string, messages: Context["messages"]): 
 	});
 }
 
-/** Extract the current user turn as a prompt string. Returns null if the last message is not a user message. */
+/** Extract the current user turn as a prompt string. Returns null if there is no current user turn (see turnStart). */
 function extractUserPrompt(messages: Context["messages"]): string | null {
-	const turn = messages.slice(turnStart(messages)) as UserMessage[];
+	return promptTextOf(messages.slice(turnStart(messages)) as UserMessage[]);
+}
+
+function promptTextOf(turn: UserMessage[]): string | null {
 	if (turn.length === 0) return null;
 	// Drop empties before joining so an all-empty turn still yields "" and trips
 	// the caller's empty-prompt guard rather than sending bare newlines.
@@ -287,7 +302,10 @@ function canResumeInline(prompt: string | PromptBlock[]): boolean {
 
 /** Extract the current user turn, preserving images. Returns null if no images. */
 function extractUserPromptBlocks(messages: Context["messages"]): PromptBlock[] | null {
-	const turn = messages.slice(turnStart(messages)) as UserMessage[];
+	return promptBlocksOf(messages.slice(turnStart(messages)) as UserMessage[]);
+}
+
+function promptBlocksOf(turn: UserMessage[]): PromptBlock[] | null {
 	if (turn.length === 0) return null;
 
 	let hasImage = false;
@@ -600,7 +618,11 @@ function debugSessionPaths(label: string, cwd: string, jsonlPath: string): void 
 
 // Compare pi's values, then retain CC's own records up to the last valid cut.
 // `promptDigest` hashes the provider's whole system prompt plus the preset setting; a
-// change takes a full import, the only path on which CC records a new one.
+// change takes a full import, the only path on which CC records a new one. A removed or
+// redefined tool takes the same path: CC replays the tools in its recorded snapshot on
+// resume, so reuse would keep offering the old form (an added tool needs no import —
+// CC merges the tools it is given now). `currentToolDigests` is omitted by direct
+// sync callers that do not offer tools, which skips the check.
 function syncSharedSession(
 	messages: Context["messages"],
 	cwd: string,
@@ -610,6 +632,7 @@ function syncSharedSession(
 	traceCallId: string | undefined,
 	promptDigest: string,
 	inlinePrompt?: string | PromptBlock[],
+	currentToolDigests?: ToolDigests,
 ): SyncResult {
 	let state = sessionStateFor(piSessionId);
 	const before = state;
@@ -631,6 +654,8 @@ function syncSharedSession(
 	const cwdChanged = Boolean(state && safeRealpath(state.cwd) !== safeRealpath(cwd));
 	const promptChanged = Boolean(state && state.promptDigest !== promptDigest);
 	if (promptChanged) debug(`sync: system prompt changed; importing pi history ${sessionTag(piSessionId)}`);
+	const toolsChanged = Boolean(state && currentToolDigests !== undefined && recordedToolsChanged(state.toolDigests, currentToolDigests));
+	if (toolsChanged) debug(`sync: tools removed or redefined; importing pi history ${sessionTag(piSessionId)}`);
 	const lastPrior = inlinePrompt === undefined ? undefined : [...priors].reverse().find((m) => m.role !== "assistant" || visibleReply(m.content));
 	const mayInline = lastPrior !== undefined && lastPrior.role !== "assistant";
 	// A stdin resume after a recorded hidden reply would replay CC's retry prompt.
@@ -648,7 +673,7 @@ function syncSharedSession(
 			missingAnchor = anchor === "absent";
 		}
 	}
-	let row = piSessionId == null ? 0 : !state ? (priors.length ? 2 : 1) : state.model !== modelId || promptChanged ? 3
+	let row = piSessionId == null ? 0 : !state ? (priors.length ? 2 : 1) : state.model !== modelId || promptChanged || toolsChanged ? 3
 		: cwdChanged ? 5
 		: compared.equal && !state.dirtyTail && !stdinAfterHiddenReply ? 4 : !compared.cutCount ? 5 : compared.cutCount === priors.length ? 6 : 7;
 	// An inline prompt needs a fresh file: reuse may include a later CC reply,
@@ -664,14 +689,14 @@ function syncSharedSession(
 	const hiddenCut = (row === 6 || row === 7) && !cut;
 	if (hiddenCut) row = 5;
 	const reason = hiddenCut ? (missingAnchor ? "missing-anchor" : "hidden-cut") : writeInlinePrefix ? "inline-prompt" : piSessionId == null ? "unattributed-history" : missingFile ? "missing-transcript" : !state ? "no-state"
-		: state.model !== modelId ? "model-changed" : promptChanged ? "prompt-changed" : cwdChanged ? "cwd-changed"
+		: state.model !== modelId ? "model-changed" : promptChanged ? "prompt-changed" : toolsChanged ? "tools-changed" : cwdChanged ? "cwd-changed"
 		: row === 4 ? "equal-digests" : compared.equal ? (state.dirtyTail ? "dirty-tail" : missingAnchor ? "missing-anchor" : "stdin-after-hidden-reply") : "history-difference";
 	const decision = (path: string, after: string) => {
 		traceStrict("decision", {
 			callId: traceCallId, piSessionId: piSessionId ?? null, row, path, reason,
 			commonPrefix: compared.commonPrefix, cutCount: compared.cutCount,
 			ccSessionBefore: before?.ccSessionId ?? null, ccSessionAfter: after, priors: priors.length,
-			dirtyTail: Boolean(state?.dirtyTail), missingFile, cwdChanged, cwd, mirrorCwd: before?.cwd ?? null,
+			dirtyTail: Boolean(state?.dirtyTail), missingFile, cwdChanged, cwd, mirrorCwd: before?.cwd ?? null, toolsChanged,
 		});
 		debug(`syncResult: path=${path} sessionId=${after} from=${before?.ccSessionId ?? "none"} priors=${priors.length} commonPrefix=${compared.commonPrefix} cutCount=${compared.cutCount} row=${row} ${sessionTag(piSessionId)}`);
 	};
@@ -1687,9 +1712,13 @@ async function consumeQuery(
 /** The trailing user turn as content blocks, or null if there isn't one.
  *  Blocks rather than text so image steers keep their images. */
 function steerBlocks(messages: Context["messages"]): ContentBlockParam[] | null {
-	const blocks = extractUserPromptBlocks(messages);
+	// The raw trailing run, notes included: a note beside a tool result is delivered
+	// to the running query with that result, the way a typed steer is, even though
+	// on its own it would start no turn.
+	const turn = messages.slice(trailingUserRunStart(messages)) as UserMessage[];
+	const blocks = promptBlocksOf(turn);
 	if (blocks) return blocks;
-	const text = extractUserPrompt(messages);
+	const text = promptTextOf(turn);
 	return text ? [{ type: "text", text }] : null;
 }
 
@@ -1722,7 +1751,7 @@ async function deliverToolResults(
 			const uuid = randomUUID();
 			// Register before awaiting stdin: a result can arrive during the write.
 			c.pendingSteerUuids.add(uuid);
-			if (messages) c.recording.users(messages, turnStart(messages), uuid, false);
+			if (messages) c.recording.users(messages, trailingUserRunStart(messages), uuid, false);
 			try {
 				await c.promptStream.push({ ...userMessage(steer, "next"), uuid });
 				debug(`provider: steer written to CC stdin before tool result: ${text.slice(0, 60)}`);
@@ -1853,8 +1882,11 @@ function streamClaudeAgentSdk(model: Model<any>, context: Context, options?: Sim
 		return stream;
 	};
 
-	// DEBUG: trace followUp message triggering
-	const lastMsgRole = context.messages[context.messages.length - 1]?.role;
+	// Routing below reads the last message that is not a system-reminder note: a
+	// note is not the person speaking, so it must not hide a tool result or turn a
+	// stopped call into a new turn.
+	const lastMsg = [...context.messages].reverse().find((message) => !isSystemReminderNote(message));
+	const lastMsgRole = lastMsg?.role;
 	debug(`provider: streamClaudeAgentSdk called, activeContexts=${activeQueryContexts.size}, lastMsgRole=${lastMsgRole}`);
 
 	// The result of a call Claude Code rejected while pi ran it ends the turn with
@@ -1910,9 +1942,9 @@ function streamClaudeAgentSdk(model: Model<any>, context: Context, options?: Sim
 	// Pi appends tool results to context and calls back. Extract this turn's results
 	// (everything after the last assistant message) and match against waiting MCP
 	// handlers. Results that arrive before their handler get queued in pendingResults.
-	// The parked query keeps the system prompt it started with: a mid-run prompt change
-	// (a setActiveTools re-render, now that pi's tools and rules are forwarded) reaches
-	// CC only at the next fresh query, which full-imports.
+	// The parked query keeps the system prompt and tools it started with. A section
+	// change beside the result is delivered to it as a note (with any steer, below);
+	// a tool unlocked mid-run reaches CC only at the next fresh query.
 	if (resultCtx) {
 		claimCurrentPiStream(stream, "tool-result", resultCtx, options);
 		resultCtx.resetTurnState(model);
@@ -1920,7 +1952,7 @@ function streamClaudeAgentSdk(model: Model<any>, context: Context, options?: Sim
 		// User messages (steer/followUp) pi injected into context during the
 		// active query: a steer sent while a tool was executing, drained by pi at
 		// the turn boundary and appended alongside the tool result.
-		const steer = lastMsgRole === "user" ? steerBlocks(context.messages) : null;
+		const steer = context.messages.at(-1)?.role === "user" ? steerBlocks(context.messages) : null;
 		traceEvent("route", { callId: traceCallId, route: "tool-result", queryId: resultCtx.traceQueryId, signal: traceSignalId(options?.signal), results: allResults.map((r) => r.toolCallId), steer: Boolean(steer) });
 		// Delivery is async because the steer must reach CC's stdin *before* the
 		// tool result does — see deliverToolResults. Detached so the provider
@@ -1940,7 +1972,6 @@ function streamClaudeAgentSdk(model: Model<any>, context: Context, options?: Sim
 	// crash, a stall, or an overflow/quota retry -- has no parked query either, and
 	// falls through to the fresh-query path, which resumes the CC session and
 	// delivers it.
-	const lastMsg = context.messages[context.messages.length - 1];
 	const unparkedToolResult = lastMsg?.role === "toolResult" && !rewrittenUnderQuery;
 	if (unparkedToolResult && options?.signal?.aborted) {
 		debug(`provider: orphaned tool result after abort, emitting end_turn`);
@@ -1973,9 +2004,14 @@ function streamClaudeAgentSdk(model: Model<any>, context: Context, options?: Sim
 	// failure here leaves no half-built query behind -- in particular no stream claimed on
 	// the shared context that nobody will ever end.
 	const { mcpTools, customToolNameToSdk, customToolNameToPi } = resolveMcpTools(context);
-	// pi's own prompt, whole: toBridgeContext joined pi's sections via pi-ai. No
-	// capture lookup -- the prompt is forwarded as-is, as the preset's append by
-	// default or as a plain string when provider.systemPromptPreset is off.
+	// The tools this query will offer, fingerprinted so the next fresh query can
+	// tell a removal or redefinition (full import: CC replays its snapshot) from
+	// a mere addition (reuse: CC merges what it is given now).
+	const currentToolDigests = toolDigestsFor(mcpTools);
+	// pi's prompt as it stood when the conversation started (toBridgeContext joins
+	// only the leading system messages); later section changes travel as notes in
+	// the messages. Forwarded as-is, as the preset's append by default or as a
+	// plain string when provider.systemPromptPreset is off.
 	try {
 		traceAssertReady();
 	} catch (err) {
@@ -2020,7 +2056,7 @@ function streamClaudeAgentSdk(model: Model<any>, context: Context, options?: Sim
 		// alternate binary keeps the stdin path; it may not support this contract.
 		const prompt = promptBlocks ?? promptText;
 		const inlinePrompt = !claudeExecutable && prompt && canResumeInline(prompt) ? prompt : undefined;
-		const syncResult = syncSharedSession(context.messages, cwd, customToolNameToSdk, cliModel, piSessionId, traceCallId, promptDigest, inlinePrompt);
+		const syncResult = syncSharedSession(context.messages, cwd, customToolNameToSdk, cliModel, piSessionId, traceCallId, promptDigest, inlinePrompt, currentToolDigests);
 		if (syncResult.created) createdBeforeLaunch = { id: syncResult.targetSessionId, cwd };
 		// This query starts from the history pi has now: consume this session's
 		// armed rewrite — a sibling pi session's stays armed for its own queries.
@@ -2198,7 +2234,7 @@ function streamClaudeAgentSdk(model: Model<any>, context: Context, options?: Sim
 			// Costs the next turn a prefix-write; diag/audit-cache.mjs fails on it.
 			if (!dirty && (recording.hasGaps || (syncResult.created && !recording.hasProgress))) debug(`recording: clean end left messages unrecorded ${sessionTag(piSessionId)}`);
 			if (piSessionId == null || sessionStateFor(piSessionId) !== expectedState || (syncResult.created && !recording.hasProgress)) return;
-			const state: SessionState = { ...copyRecording(recording.recorded), ccSessionId: syncResult.targetSessionId, cwd, model: cliModel, promptDigest,
+			const state: SessionState = { ...copyRecording(recording.recorded), ccSessionId: syncResult.targetSessionId, cwd, model: cliModel, promptDigest, toolDigests: currentToolDigests,
 				dirtyTail: dirty || queryCtx.historyStale || recording.hasGaps };
 			setSessionStateFor(piSessionId, state);
 			expectedState = unsaved = state;
