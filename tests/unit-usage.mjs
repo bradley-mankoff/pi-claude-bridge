@@ -2,7 +2,9 @@
  * Tests for updateUsage in src/usage.ts.
  * Pins: reasoning is read only from the nested output_tokens_details.thinking_tokens
  * shape, never from a flat thinking_tokens or a reasoning_tokens field; reasoning
- * tokens stay out of totalTokens (they are a subset of output_tokens); cachePct
+ * tokens stay out of totalTokens (they are a subset of output_tokens); the 1-hour
+ * cache-write count is read from cache_creation.ephemeral_1h_input_tokens and
+ * stays a subset of cacheWrite (also out of totalTokens); cachePct
  * divides by zero-safe prompt tokens; and a partial usage frame only overwrites
  * the counters it actually carries.
  */
@@ -62,6 +64,60 @@ describe("updateUsage", () => {
 		// The three call sites read different subsets of the usage shape, so a partial frame must not zero the others.
 		updateUsage(output, { output_tokens: 7 }, model);
 		assert.equal(output.usage.input, 5);
+	});
+
+	it("records the 1-hour cache-write count from cache_creation, leaving cacheWrite and totalTokens as they were", () => {
+		const output = emptyOutput();
+		updateUsage(output, {
+			input_tokens: 10, output_tokens: 100, cache_read_input_tokens: 30, cache_creation_input_tokens: 40,
+			cache_creation: { ephemeral_5m_input_tokens: 15, ephemeral_1h_input_tokens: 25 },
+		}, model);
+
+		assert.equal(output.usage.cacheWrite1h, 25);
+		assert.equal(output.usage.cacheWrite, 40);
+		// The 1-hour count is a subset of cacheWrite, never an extra addend.
+		assert.equal(output.usage.totalTokens, 180);
+	});
+
+	it("bills the 1-hour cache writes at twice the input price and the rest at the cache-write price", () => {
+		const pricedModel = { ...model, cost: { ...model.cost, cacheWrite: 1_250_000 } };
+		const output = emptyOutput();
+		updateUsage(output, {
+			cache_creation_input_tokens: 40,
+			cache_creation: { ephemeral_5m_input_tokens: 30, ephemeral_1h_input_tokens: 10 },
+		}, pricedModel);
+
+		// 30 tokens at 1.25 each plus 10 tokens at 2 each.
+		assert.equal(output.usage.cost.cacheWrite, 57.5);
+		assert.equal(output.usage.cost.total, 57.5);
+	});
+
+	it("keeps the earlier 1-hour count when a later frame carries no split", () => {
+		const output = emptyOutput();
+		updateUsage(output, {
+			cache_creation_input_tokens: 40,
+			cache_creation: { ephemeral_5m_input_tokens: 15, ephemeral_1h_input_tokens: 25 },
+		}, model);
+		// The final message_delta carries the combined count but no split.
+		updateUsage(output, { output_tokens: 120, cache_creation_input_tokens: 40 }, model);
+		assert.equal(output.usage.cacheWrite1h, 25);
+		updateUsage(output, { output_tokens: 130, cache_creation_input_tokens: 40, cache_creation: null }, model);
+		assert.equal(output.usage.cacheWrite1h, 25);
+	});
+
+	it("leaves cacheWrite1h absent when no frame carries the split", () => {
+		const output = emptyOutput();
+		updateUsage(output, { input_tokens: 10, cache_creation_input_tokens: 40 }, model);
+		assert.ok(!("cacheWrite1h" in output.usage));
+	});
+
+	it("records a reported 1-hour count of 0 as 0", () => {
+		const output = emptyOutput();
+		updateUsage(output, {
+			cache_creation_input_tokens: 40,
+			cache_creation: { ephemeral_5m_input_tokens: 40, ephemeral_1h_input_tokens: 0 },
+		}, model);
+		assert.equal(output.usage.cacheWrite1h, 0);
 	});
 
 	it("omits reasoning for a frame that carries none, even after one that did", () => {
