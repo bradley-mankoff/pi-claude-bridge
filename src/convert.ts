@@ -3,6 +3,7 @@
 
 import type { Message as PiMessage } from "@earendil-works/pi-ai";
 import type { Message as SessionMessage, ToolResultBlock } from "cc-session-io";
+import { longFailureLine } from "./extract-tool-results.js";
 import { MCP_TOOL_PREFIX } from "./skills.js";
 
 export const PROVIDER_ID = "claude-bridge";
@@ -69,13 +70,11 @@ export function messageContentToText(
 
 // Tool results are flattened to text, which is how Claude Code stores most of
 // them. Images are the exception: they have no text form, so a result carrying
-// one keeps the block array shape instead (also what CC writes for screenshots).
-function toolResultContent(
-	content: string | Array<{ type: string; text?: string; data?: string; mimeType?: string }>,
-): string | Array<Record<string, unknown>> {
-	if (typeof content === "string" || !Array.isArray(content)) return messageContentToText(content) || "";
-	const images = content.filter((b) => b.type === "image" && b.data && b.mimeType);
-	if (!images.length) return messageContentToText(content) || "";
+// one keeps the block array shape instead (also what CC writes for screenshots),
+// as does a long failure handed over with the failure line (see convertPiMessages).
+function toolResultBlocks(
+	content: Array<{ type: string; text?: string; data?: string; mimeType?: string }>,
+): Array<Record<string, unknown>> {
 	const blocks: Array<Record<string, unknown>> = [];
 	for (const block of content) {
 		if (block.type === "text" && block.text) blocks.push({ type: "text", text: block.text });
@@ -88,6 +87,15 @@ function toolResultContent(
 		}
 	}
 	return blocks;
+}
+
+function toolResultContent(
+	content: string | Array<{ type: string; text?: string; data?: string; mimeType?: string }>,
+): string | Array<Record<string, unknown>> {
+	if (typeof content === "string" || !Array.isArray(content)) return messageContentToText(content) || "";
+	const images = content.filter((b) => b.type === "image" && b.data && b.mimeType);
+	if (!images.length) return messageContentToText(content) || "";
+	return toolResultBlocks(content);
 }
 
 /** Claude Code never sends an empty tool result: live, it substitutes these placeholders
@@ -227,8 +235,43 @@ export function convertPiMessages(
 			// bubbles attachments up to the nearest assistant or tool_result message
 			// and re-inserts them after it. The on-disk form differs, the order does not.
 			const id = sanitizeToolId(msg.toolCallId, sanitizedIds);
-			const block = recorded.get(msg.toolCallId)
-				?? { type: "tool_result", tool_use_id: id, content: nonEmptyToolResultContent(msg, customToolNameToSdk), ...(msg.isError ? { is_error: true } : {}) };
+			// A result Claude Code recorded replaces pi's word for word — cut
+			// notice and all — so a rebuilt conversation keeps the prompt cache
+			// and says what the first one said. Only a result with no recording
+			// is converted here, and then by the same rule as live delivery
+			// (longFailureLine): a long failure loses its error mark and starts
+			// with the line, in a text block of its own.
+			const recordedBlock = recorded.get(msg.toolCallId);
+			let block: ToolResultBlock | Record<string, unknown>;
+			if (recordedBlock) {
+				block = recordedBlock;
+			} else {
+				const content = nonEmptyToolResultContent(msg, customToolNameToSdk);
+				// Decided from pi's own text blocks, as live delivery decides it.
+				// Measuring the converted content instead would count the
+				// newlines messageContentToText inserts between blocks,
+				// marking the same result differently here than live — two
+				// 5,000-character blocks sum to 10,000 either way, but
+				// flatten first and they measure 10,001.
+				// When pi held no text at all, the content handed over is the
+				// no-output placeholder instead, and its length decides.
+				const piBlocks = typeof msg.content === "string" ? [{ type: "text", text: msg.content }] : msg.content;
+				const hasPiText = piBlocks.some((b) => b.type === "text" && typeof b.text === "string" && b.text.trim());
+				const decisionBlocks = hasPiText ? piBlocks
+					: typeof content === "string" ? [{ type: "text", text: content }] : content;
+				const line = longFailureLine(decisionBlocks, msg.isError);
+				// With the line, pi's blocks are handed over as blocks, as live
+				// delivery hands them and as Claude Code records them —
+				// flattening first would add a character per block boundary
+				// to the total Claude Code measures against its 50,000 limit.
+				const blocks = Array.isArray(msg.content) ? toolResultBlocks(msg.content) : [{ type: "text", text: msg.content }];
+				block = {
+					type: "tool_result",
+					tool_use_id: id,
+					content: line ? [{ type: "text", text: line }, ...blocks] : content,
+					...(msg.isError && !line ? { is_error: true } : {}),
+				};
+			}
 			if (turnResults) {
 				turnResults.content.push(block);
 				sources.get(turnResults as unknown as SessionMessage)!.push(piIndex);
