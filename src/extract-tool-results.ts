@@ -24,14 +24,14 @@ const TOOL_CALL_FAILED_LINE = "The tool call failed. Its full output follows:";
  * The line a failed result must start with, or undefined to hand it over as-is.
  *
  * Claude Code cuts an error-marked tool result to its first and last 5,000
- * characters however long it is, lets an unmarked one through whole up to
- * 50,000 characters, and replaces an unmarked one past 50,000 with a 2KB
- * preview (tests/int-cc-contracts.mjs pins all three). So a failed result in
- * the middle range — longer than the 10,000 it would keep as an error,
- * line included within the 50,000 it keeps whole unmarked — travels without
- * the error mark, this line in a text block of its own saying the call
- * failed. Every other failed result keeps its mark and is cut as today;
- * successful results are never touched. Length is the sum over pi's own
+ * characters once it is longer than 10,000 characters, lets an unmarked one
+ * through whole up to 50,000 characters, and replaces an unmarked one past
+ * 50,000 with a 2KB preview (tests/int-cc-contracts.mjs pins all three). So
+ * a failed result in the middle range — longer than the 10,000 it would keep
+ * as an error, line included within the 50,000 it keeps whole unmarked —
+ * travels without the error mark, this line in a text block of its own saying
+ * the call failed. Every other failed result keeps its mark and is cut as
+ * today; successful results are never touched. Length is the sum over pi's own
  * text blocks, counted identically by live delivery and by a rebuild, so
  * the same result is marked the same way both times however many text
  * blocks it has.
