@@ -1026,6 +1026,75 @@ test("CC replaces an empty MCP tool result with a no-output placeholder", { time
 	}
 });
 
+test("Claude Code cuts an error-marked tool result at 10,000 characters, passes unmarked ones whole to 50,000, and previews past it", { timeout: 120_000 }, async () => {
+	// The limits src/extract-tool-results.ts longFailureLine relies on: an
+	// error-marked result is cut to its first and last 5,000 characters, an
+	// unmarked one arrives whole up to and including 50,000, and past that
+	// CC replaces it with a short preview. If any limit moves, a long
+	// failure would be cut in the middle or shrunk to that preview instead
+	// of reaching the model whole.
+	const requests = [];
+	const payload = (total) => {
+		const start = "STARTMARKER-";
+		const middle = "-MIDDLEMARKER-";
+		const end = "-ENDMARKER";
+		const filler = total - start.length - middle.length - end.length;
+		const head = Math.ceil(filler / 2);
+		return start + "a".repeat(head) + middle + "b".repeat(filler - head) + end;
+	};
+	const results = {
+		err30k: { content: [{ type: "text", text: payload(30_000) }], isError: true },
+		ok30k: { content: [{ type: "text", text: payload(30_000) }] },
+		ok50k: { content: [{ type: "text", text: payload(50_000) }] },
+		over50k: { content: [{ type: "text", text: payload(50_001) }] },
+	};
+	const api = await stubApi(requests, { toolCallsFirst: Object.keys(results).map((name) => `mcp__custom-tools__${name}`) });
+	const server = new McpServer({ name: "custom-tools", version: "1.0.0" }, { capabilities: { tools: {} } });
+	server.server.setRequestHandler(ListToolsRequestSchema, () => ({ tools: Object.keys(results).map(noArgTool) }));
+	server.server.setRequestHandler(CallToolRequestSchema, async (request) => results[request.params.name]);
+	try {
+		const { result } = await collect(query({
+			prompt: "Call every tool.",
+			options: providerOptions({
+				maxTurns: 3, persistSession: false,
+				mcpServers: { "custom-tools": { type: "sdk", name: "custom-tools", instance: server } },
+				env: { ...process.env, ANTHROPIC_BASE_URL: api.url, ENABLE_CLAUDEAI_MCP_SERVERS: "0", DISABLE_AUTO_COMPACT: "1", CLAUDE_CODE_ELEGANT_MEADOW: "0", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1" },
+			}),
+		}));
+		assert.equal(result?.subtype, "success", JSON.stringify(result));
+		const sent = requests.at(-1).messages.flatMap((m) => (Array.isArray(m.content) ? m.content : [])).filter((b) => b.type === "tool_result");
+		assert.equal(sent.length, 4);
+		const textOf = (content) => typeof content === "string" ? content
+			: (content ?? []).map((b) => b.text ?? "").join("");
+		const byTool = Object.fromEntries(Object.keys(results).map((name, i) => [name, sent.find((b) => b.tool_use_id === `toolu_stub_${i}`)]));
+
+		const errText = textOf(byTool.err30k.content);
+		assert.equal(byTool.err30k.is_error, true);
+		assert.ok(errText.includes("STARTMARKER-"), "the cut error result lost its start");
+		assert.ok(errText.includes("-ENDMARKER"), "the cut error result lost its end");
+		assert.ok(!errText.includes("MIDDLEMARKER"), `the error-marked 30,000-character result arrived whole instead of cut (${errText.length} characters)`);
+		// Probed at 10,040 including CC's cut notice; the bound leaves room
+		// for that notice's wording but fails if the cut itself moves.
+		assert.ok(errText.length <= 11_000, `the cut error result is ${errText.length} characters, not the probed ~10,040`);
+
+		const overText = textOf(byTool.over50k.content);
+		assert.ok(!byTool.over50k.is_error, "the over-limit result arrived marked as an error");
+		assert.ok(!overText.startsWith(payload(50_001)), "the unmarked 50,001-character result arrived whole instead of as a preview");
+		assert.ok(!overText.includes("MIDDLEMARKER"), "the over-limit preview somehow contains the payload's middle");
+		assert.ok(overText.length < 10_000, `the over-limit preview is ${overText.length} characters, not a short preview`);
+
+		// CC can append a <system-reminder> after the last result of a turn, so
+		// wholeness is the payload arriving intact at its start, not exact equality.
+		for (const [name, total] of [["ok30k", 30_000], ["ok50k", 50_000]]) {
+			const block = byTool[name];
+			assert.ok(!block.is_error, `${name} arrived marked as an error`);
+			assert.ok(textOf(block.content).startsWith(payload(total)), `the unmarked ${total}-character result did not arrive whole`);
+		}
+	} finally {
+		api.close();
+	}
+});
+
 // --- Native instruction exclusions ---
 
 test("claudeMdExcludes prevents native AGENTS.md from duplicating forwarded instructions", { timeout: 120_000 }, async () => {
